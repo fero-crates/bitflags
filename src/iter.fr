@@ -1,0 +1,89 @@
+//! Iterators over the set flags in a [`Flags`] value.
+
+use crate::traits::{Bits, Flags};
+
+/// An iterator over the named flags set in a [`Flags`] value.
+///
+/// Created by [`Flags::iter`] or `IntoIterator`. Multi-bit composite flags are
+/// only yielded if all of their bits are still remaining; single-bit flags are
+/// yielded in declaration order and their bits are cleared from the remaining
+/// mask as iteration proceeds. Zero-valued named constants are never yielded.
+#[derive(Clone, Debug)]
+pub struct Iter<B: Flags> {
+    inner: IterNames<B>,
+}
+
+impl<B: Flags> Iter<B> {
+    pub(crate) fn new(flags: B) -> Iter<B> {
+        Iter {
+            inner: IterNames::new(flags),
+        }
+    }
+
+    /// Returns any bits that have not yet been yielded (including unknown
+    /// retained bits once iteration finishes).
+    #[inline]
+    pub fn remaining(&self) -> B {
+        self.inner.remaining()
+    }
+}
+
+impl<B: Flags> Iterator for Iter<B> {
+    type Item = B;
+
+    fn next(&mut self) -> Option<B> {
+        self.inner.next().map(|(_, flag)| flag)
+    }
+}
+
+/// An iterator over `(name, flag)` pairs for the named flags set in a
+/// [`Flags`] value.
+///
+/// Created by [`Flags::iter_names`]. After iteration completes, call
+/// [`IterNames::remaining`] to inspect any unknown or unnamed bits that were
+/// not matched by a named flag.
+#[derive(Clone, Debug)]
+pub struct IterNames<B: Flags> {
+    remaining: B,
+    index: usize,
+}
+
+impl<B: Flags> IterNames<B> {
+    pub(crate) fn new(flags: B) -> IterNames<B> {
+        IterNames {
+            remaining: flags,
+            index: 0,
+        }
+    }
+
+    /// Returns the bits that have not yet been matched by a named flag.
+    #[inline]
+    pub fn remaining(&self) -> B {
+        self.remaining
+    }
+}
+
+impl<B: Flags> Iterator for IterNames<B> {
+    type Item = (&'static str, B);
+
+    fn next(&mut self) -> Option<(&'static str, B)> {
+        while self.index < B::FLAGS.len() {
+            let flag = &B::FLAGS[self.index];
+            self.index += 1;
+
+            if !flag.is_named() {
+                continue;
+            }
+            let val = *flag.value();
+            let bits = val.bits();
+            if bits.is_empty() {
+                continue;
+            }
+            if self.remaining.contains(val) {
+                self.remaining.remove(val);
+                return Some((flag.name(), val));
+            }
+        }
+        None
+    }
+}

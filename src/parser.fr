@@ -1,0 +1,172 @@
+//! Text formatting and parsing for [`Flags`] values (`A | B | 0x80`).
+
+use std::fmt;
+
+use crate::traits::{Bits, Flags, from_hex_bits};
+
+/// Error returned when parsing a [`Flags`] value from text fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    /// An empty flag segment was encountered (for example `"A | "` or `"| B"`).
+    EmptyFlag,
+    /// A flag name did not match any known named flag.
+    InvalidNamedFlag(String),
+    /// A hexadecimal bit literal (`0x...`) was malformed or overflowed the
+    /// underlying integer type.
+    InvalidHexFlag(String),
+    /// Strict parsing rejected a hexadecimal unknown-bit literal.
+    UnknownBitFlag(String),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseError::EmptyFlag => f.write_str("encountered an empty flag in input"),
+            ParseError::InvalidNamedFlag(name) => write!(f, "unrecognized named flag `{}`", name),
+            ParseError::InvalidHexFlag(hex) => write!(f, "invalid hexadecimal flag `{}`", hex),
+            ParseError::UnknownBitFlag(hex) => {
+                write!(f, "unknown bit flag `{}` is not allowed in strict mode", hex)
+            }
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Formats `flags` as a `|`-separated sequence of flag names into `writer`.
+///
+/// Any unknown or unnamed bits that remain after matching named flags are
+/// written as a lowercase hexadecimal literal (e.g. `0x80`). An empty flags
+/// value writes nothing (`""`).
+///
+/// # Examples
+///
+/// ```fero
+/// use bitflags::{bitflags, parser};
+///
+/// # mod example {
+/// #     use bitflags::bitflags;
+/// bitflags! {
+///     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+///     pub struct Mode: u8 {
+///         const READ  = 0b0001;
+///         const WRITE = 0b0010;
+///     }
+/// }
+/// # }
+/// # use example::Mode;
+///
+/// let mut out = String::new();
+/// parser::to_writer(&(Mode::READ | Mode::WRITE), &mut out).unwrap();
+/// assert_eq!(out, "READ | WRITE");
+/// ```
+pub fn to_writer<B: Flags, W: fmt::Write>(flags: &B, writer: &mut W) -> fmt::Result {
+    let mut iter = flags.iter_names();
+    let mut first = true;
+    for (name, _) in &mut iter {
+        if !first {
+            writer.write_str(" | ")?;
+        }
+        first = false;
+        writer.write_str(name)?;
+    }
+
+    let remaining = iter.remaining().bits();
+    if !remaining.is_empty() {
+        if !first {
+            writer.write_str(" | ")?;
+        }
+        write!(writer, "0x{:x}", remaining)?;
+    }
+
+    Ok(())
+}
+
+/// Formats `flags` into a newly allocated `String` using [`to_writer`].
+pub fn to_string<B: Flags>(flags: &B) -> String {
+    let mut out = String::new();
+    let _ = to_writer(flags, &mut out);
+    out
+}
+
+/// Parses a `|`-separated flags string into `B`, retaining any `0x...` hex
+/// bit literals (including unknown bits).
+///
+/// Leading and trailing ASCII whitespace around the entire input and around
+/// each `|` separator is ignored. An empty or whitespace-only string parses as
+/// [`Flags::empty`].
+///
+/// # Examples
+///
+/// ```fero
+/// use bitflags::{bitflags, parser};
+///
+/// # mod example {
+/// #     use bitflags::bitflags;
+/// bitflags! {
+///     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+///     pub struct Mode: u8 {
+///         const READ  = 0b0001;
+///         const WRITE = 0b0010;
+///     }
+/// }
+/// # }
+/// # use example::Mode;
+///
+/// let m: Mode = parser::from_str("READ | WRITE | 0x80").unwrap();
+/// assert_eq!(m.bits(), 0x83);
+/// ```
+pub fn from_str<B: Flags>(input: &str) -> Result<B, ParseError> {
+    parse_inner(input, false, false)
+}
+
+/// Parses a `|`-separated flags string into `B`, truncating any unknown bits
+/// from `0x...` hex literals.
+pub fn from_str_truncate<B: Flags>(input: &str) -> Result<B, ParseError> {
+    parse_inner(input, true, false)
+}
+
+/// Parses a `|`-separated flags string into `B`, rejecting `0x...` hex
+/// literals and accepting only known named flags.
+pub fn from_str_strict<B: Flags>(input: &str) -> Result<B, ParseError> {
+    parse_inner(input, false, true)
+}
+
+fn parse_inner<B: Flags>(input: &str, truncate: bool, strict: bool) -> Result<B, ParseError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(B::empty());
+    }
+
+    let mut result = B::empty();
+    for raw_part in trimmed.split('|') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return Err(ParseError::EmptyFlag);
+        }
+        if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            if strict {
+                return Err(ParseError::UnknownBitFlag(part.to_string()));
+            }
+            if hex.is_empty() {
+                return Err(ParseError::InvalidHexFlag(part.to_string()));
+            }
+            let Some(bits) = from_hex_bits::<B::Bits>(hex) else {
+                return Err(ParseError::InvalidHexFlag(part.to_string()));
+            };
+            let parsed = if truncate {
+                B::from_bits_truncate(bits)
+            } else {
+                B::from_bits_retain(bits)
+            };
+            result.insert(parsed);
+        } else {
+            let Some(flag) = B::from_name(part) else {
+                return Err(ParseError::InvalidNamedFlag(part.to_string()));
+            };
+            result.insert(flag);
+        }
+    }
+
+    Ok(result)
+}

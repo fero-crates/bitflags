@@ -1,0 +1,45 @@
+//! POSIX-style file & ACL permission flags example using `bitflags`.
+
+use bitflags::{bitflags, parser};
+
+bitflags! {
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct FileMode: u32 {
+        /// Owner can read.
+        const OWNER_READ  = 0o400;
+        /// Owner can write.
+        const OWNER_WRITE = 0o200;
+        /// Owner can execute.
+        const OWNER_EXEC  = 0o100;
+        /// Group can read.
+        const GROUP_READ  = 0o040;
+        /// Others can read.
+        const OTHER_READ  = 0o004;
+        /// Standard `0o644` file mode.
+        const DEFAULT_FILE = Self::OWNER_READ.bits()
+            | Self::OWNER_WRITE.bits()
+            | Self::GROUP_READ.bits()
+            | Self::OTHER_READ.bits();
+    }
+}
+
+fn main() {
+    let mut mode = FileMode::DEFAULT_FILE;
+    println!("Initial mode: {} (octal {:o})", mode, mode);
+
+    // Grant owner execute permission to make a script runnable.
+    mode.insert(FileMode::OWNER_EXEC);
+    println!("Executable script: {} (octal {:o})", mode, mode);
+
+    // Iterate over active flag names.
+    print!("Active flags:");
+    for (name, flag) in mode.iter_names() {
+        print!(" {}={:#o}", name, flag);
+    }
+    println!();
+
+    // Parse from human-readable config string.
+    let parsed: FileMode = parser::from_str("OWNER_READ | OWNER_WRITE | GROUP_READ").unwrap();
+    assert_eq!(parsed.bits(), 0o640);
+    println!("Parsed config mode: {} (octal {:o})", parsed, parsed);
+}

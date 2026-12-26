@@ -1,0 +1,439 @@
+//! Internal macro expansion support. Not part of the public API.
+
+#[cfg(feature = "serde")]
+pub macro_rules! __impl_serde {
+    ($BitFlags:ident) => {
+        impl ::serde::Serialize for $BitFlags {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                $crate::serde::serialize(self, serializer)
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $BitFlags {
+            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                $crate::serde::deserialize(deserializer)
+            }
+        }
+    };
+}
+
+#[cfg(not(feature = "serde"))]
+pub macro_rules! __impl_serde {
+    ($BitFlags:ident) => {};
+}
+
+pub macro_rules! __bitflags_struct {
+    // Named flag with explicit expression
+    (
+        attrs: [$($outer:tt)*],
+        vis: [$($vis:tt)*],
+        name: $BitFlags:ident,
+        ty: $T:ty,
+        named: [$($named:tt)*],
+        all_bits: [$($all:tt)*],
+        count: [$($cnt:tt)*],
+        body: [
+            $(#[$inner:meta])*
+            const $Flag:ident = $value:expr;
+            $($tail:tt)*
+        ]
+    ) => {
+        $crate::__private::__bitflags_struct! {
+            attrs: [$($outer)*],
+            vis: [$($vis)*],
+            name: $BitFlags,
+            ty: $T,
+            named: [
+                $($named)*
+                ($(#[$inner])* $Flag = $value)
+            ],
+            all_bits: [$($all)* | ($value)],
+            count: [$($cnt)* + 1usize],
+            body: [$($tail)*]
+        }
+    };
+
+    // Unnamed / externally-defined bit mask: `const _ = expr;`
+    (
+        attrs: [$($outer:tt)*],
+        vis: [$($vis:tt)*],
+        name: $BitFlags:ident,
+        ty: $T:ty,
+        named: [$($named:tt)*],
+        all_bits: [$($all:tt)*],
+        count: [$($cnt:tt)*],
+        body: [
+            $(#[$inner:meta])*
+            const _ = $value:expr;
+            $($tail:tt)*
+        ]
+    ) => {
+        $crate::__private::__bitflags_struct! {
+            attrs: [$($outer)*],
+            vis: [$($vis)*],
+            name: $BitFlags,
+            ty: $T,
+            named: [$($named)*],
+            all_bits: [$($all)* | ($value)],
+            count: [$($cnt)*],
+            body: [$($tail)*]
+        }
+    };
+
+    // Base case: emit struct, inherent const fn API, trait impls, and optional serde impls
+    (
+        attrs: [$(#[$outer:meta])*],
+        vis: [$vis:vis],
+        name: $BitFlags:ident,
+        ty: $T:ty,
+        named: [$(($(#[$inner:meta])* $Flag:ident = $value:expr))*],
+        all_bits: [$all_expr:expr],
+        count: [$count_expr:expr],
+        body: []
+    ) => {
+        $(#[$outer])*
+        $vis struct $BitFlags($T);
+
+        #[allow(dead_code)]
+        impl $BitFlags {
+            $(
+                $(#[$inner])*
+                pub const $Flag: $BitFlags = $BitFlags($value);
+            )*
+
+            /// Returns an empty set of flags (all bits zero).
+            #[inline]
+            pub const fn empty() -> $BitFlags {
+                $BitFlags(0)
+            }
+
+            /// Returns the set containing all known flags.
+            #[inline]
+            pub const fn all() -> $BitFlags {
+                $BitFlags($all_expr)
+            }
+
+            /// Returns the raw underlying bits of this flags value.
+            #[inline]
+            pub const fn bits(&self) -> $T {
+                self.0
+            }
+
+            /// Converts from raw `bits`, returning `None` if any unknown bits are set.
+            #[inline]
+            pub const fn from_bits(bits: $T) -> ::std::option::Option<$BitFlags> {
+                if (bits & !$BitFlags::all().0) == 0 {
+                    ::std::option::Option::Some($BitFlags(bits))
+                } else {
+                    ::std::option::Option::None
+                }
+            }
+
+            /// Converts from raw `bits`, clearing any unknown bits.
+            #[inline]
+            pub const fn from_bits_truncate(bits: $T) -> $BitFlags {
+                $BitFlags(bits & $BitFlags::all().0)
+            }
+
+            /// Converts from raw `bits`, preserving all bits including unknown ones.
+            #[inline]
+            pub const fn from_bits_retain(bits: $T) -> $BitFlags {
+                $BitFlags(bits)
+            }
+
+            /// Looks up a single named flag by its exact identifier.
+            #[inline]
+            pub fn from_name(name: &str) -> ::std::option::Option<$BitFlags> {
+                <$BitFlags as $crate::Flags>::from_name(name)
+            }
+
+            /// Returns `true` if no bits are set.
+            #[inline]
+            pub const fn is_empty(&self) -> bool {
+                self.0 == 0
+            }
+
+            /// Returns `true` if all known flags are currently set.
+            #[inline]
+            pub const fn is_all(&self) -> bool {
+                let all = $BitFlags::all().0;
+                (self.0 & all) == all
+            }
+
+            /// Returns `true` if `self` and `other` share at least one set bit.
+            #[inline]
+            pub const fn intersects(&self, other: $BitFlags) -> bool {
+                (self.0 & other.0) != 0
+            }
+
+            /// Returns `true` if all bits in `other` are also set in `self`.
+            #[inline]
+            pub const fn contains(&self, other: $BitFlags) -> bool {
+                (self.0 & other.0) == other.0
+            }
+
+            /// Inserts the specified flags in place (`*self |= other`).
+            #[inline]
+            pub fn insert(&mut self, other: $BitFlags) {
+                self.0 |= other.0;
+            }
+
+            /// Removes the specified flags in place (`*self &= !other`).
+            #[inline]
+            pub fn remove(&mut self, other: $BitFlags) {
+                self.0 &= !other.0;
+            }
+
+            /// Toggles the specified flags in place (`*self ^= other`).
+            #[inline]
+            pub fn toggle(&mut self, other: $BitFlags) {
+                self.0 ^= other.0;
+            }
+
+            /// Inserts `other` if `value` is `true`, or removes `other` if `value` is `false`.
+            #[inline]
+            pub fn set(&mut self, other: $BitFlags, value: bool) {
+                if value {
+                    self.0 |= other.0;
+                } else {
+                    self.0 &= !other.0;
+                }
+            }
+
+            /// Returns the intersection of `self` and `other` (`self & other`).
+            #[inline]
+            pub const fn intersection(self, other: $BitFlags) -> $BitFlags {
+                $BitFlags(self.0 & other.0)
+            }
+
+            /// Returns the union of `self` and `other` (`self | other`).
+            #[inline]
+            pub const fn union(self, other: $BitFlags) -> $BitFlags {
+                $BitFlags(self.0 | other.0)
+            }
+
+            /// Returns the flags in `self` that are not in `other` (`self & !other`).
+            #[inline]
+            pub const fn difference(self, other: $BitFlags) -> $BitFlags {
+                $BitFlags(self.0 & !other.0)
+            }
+
+            /// Returns the symmetric difference of `self` and `other` (`self ^ other`).
+            #[inline]
+            pub const fn symmetric_difference(self, other: $BitFlags) -> $BitFlags {
+                $BitFlags(self.0 ^ other.0)
+            }
+
+            /// Returns the complement of `self` truncated to known flags (`!self & all`).
+            #[inline]
+            pub const fn complement(self) -> $BitFlags {
+                $BitFlags(!self.0 & $BitFlags::all().0)
+            }
+
+            /// Returns an iterator over the named flags currently set in `self`.
+            #[inline]
+            pub fn iter(&self) -> $crate::iter::Iter<$BitFlags> {
+                <$BitFlags as $crate::Flags>::iter(self)
+            }
+
+            /// Returns an iterator over `(name, flag)` pairs for the named flags set in `self`.
+            #[inline]
+            pub fn iter_names(&self) -> $crate::iter::IterNames<$BitFlags> {
+                <$BitFlags as $crate::Flags>::iter_names(self)
+            }
+        }
+
+        impl $crate::Flags for $BitFlags {
+            type Bits = $T;
+
+            const FLAGS: &'static [$crate::Flag<$BitFlags>] = {
+                static __FLAGS_DATA: [$crate::Flag<$BitFlags>; $count_expr] = [
+                    $(
+                        $crate::Flag::new(::std::stringify!($Flag), $BitFlags::$Flag),
+                    )*
+                    $crate::Flag::new("", $BitFlags::all()),
+                ];
+                &__FLAGS_DATA
+            };
+
+            #[inline]
+            fn empty() -> $BitFlags {
+                $BitFlags::empty()
+            }
+
+            #[inline]
+            fn all() -> $BitFlags {
+                $BitFlags::all()
+            }
+
+            #[inline]
+            fn bits(&self) -> $T {
+                self.0
+            }
+
+            #[inline]
+            fn from_bits(bits: $T) -> ::std::option::Option<$BitFlags> {
+                $BitFlags::from_bits(bits)
+            }
+
+            #[inline]
+            fn from_bits_truncate(bits: $T) -> $BitFlags {
+                $BitFlags::from_bits_truncate(bits)
+            }
+
+            #[inline]
+            fn from_bits_retain(bits: $T) -> $BitFlags {
+                $BitFlags::from_bits_retain(bits)
+            }
+        }
+
+        impl ::std::fmt::Display for $BitFlags {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                $crate::parser::to_writer(self, f)
+            }
+        }
+
+        impl ::std::fmt::Binary for $BitFlags {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Binary::fmt(&self.0, f)
+            }
+        }
+
+        impl ::std::fmt::LowerHex for $BitFlags {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::LowerHex::fmt(&self.0, f)
+            }
+        }
+
+        impl ::std::fmt::UpperHex for $BitFlags {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::UpperHex::fmt(&self.0, f)
+            }
+        }
+
+        impl ::std::fmt::Octal for $BitFlags {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Octal::fmt(&self.0, f)
+            }
+        }
+
+        impl ::std::str::FromStr for $BitFlags {
+            type Err = $crate::parser::ParseError;
+
+            fn from_str(s: &str) -> ::std::result::Result<$BitFlags, $crate::parser::ParseError> {
+                $crate::parser::from_str(s)
+            }
+        }
+
+        impl ::std::ops::BitOr for $BitFlags {
+            type Output = $BitFlags;
+
+            #[inline]
+            fn bitor(self, rhs: $BitFlags) -> $BitFlags {
+                self.union(rhs)
+            }
+        }
+
+        impl ::std::ops::BitOrAssign for $BitFlags {
+            #[inline]
+            fn bitor_assign(&mut self, rhs: $BitFlags) {
+                self.insert(rhs);
+            }
+        }
+
+        impl ::std::ops::BitAnd for $BitFlags {
+            type Output = $BitFlags;
+
+            #[inline]
+            fn bitand(self, rhs: $BitFlags) -> $BitFlags {
+                self.intersection(rhs)
+            }
+        }
+
+        impl ::std::ops::BitAndAssign for $BitFlags {
+            #[inline]
+            fn bitand_assign(&mut self, rhs: $BitFlags) {
+                self.0 &= rhs.0;
+            }
+        }
+
+        impl ::std::ops::BitXor for $BitFlags {
+            type Output = $BitFlags;
+
+            #[inline]
+            fn bitxor(self, rhs: $BitFlags) -> $BitFlags {
+                self.symmetric_difference(rhs)
+            }
+        }
+
+        impl ::std::ops::BitXorAssign for $BitFlags {
+            #[inline]
+            fn bitxor_assign(&mut self, rhs: $BitFlags) {
+                self.toggle(rhs);
+            }
+        }
+
+        impl ::std::ops::Sub for $BitFlags {
+            type Output = $BitFlags;
+
+            #[inline]
+            fn sub(self, rhs: $BitFlags) -> $BitFlags {
+                self.difference(rhs)
+            }
+        }
+
+        impl ::std::ops::SubAssign for $BitFlags {
+            #[inline]
+            fn sub_assign(&mut self, rhs: $BitFlags) {
+                self.remove(rhs);
+            }
+        }
+
+        impl ::std::ops::Not for $BitFlags {
+            type Output = $BitFlags;
+
+            #[inline]
+            fn not(self) -> $BitFlags {
+                self.complement()
+            }
+        }
+
+        impl ::std::iter::Extend<$BitFlags> for $BitFlags {
+            fn extend<T: ::std::iter::IntoIterator<Item = $BitFlags>>(&mut self, iter: T) {
+                for item in iter {
+                    self.insert(item);
+                }
+            }
+        }
+
+        impl ::std::iter::FromIterator<$BitFlags> for $BitFlags {
+            fn from_iter<T: ::std::iter::IntoIterator<Item = $BitFlags>>(iter: T) -> $BitFlags {
+                let mut acc = $BitFlags::empty();
+                acc.extend(iter);
+                acc
+            }
+        }
+
+        impl ::std::iter::IntoIterator for $BitFlags {
+            type Item = $BitFlags;
+            type IntoIter = $crate::iter::Iter<$BitFlags>;
+
+            #[inline]
+            fn into_iter(self) -> $crate::iter::Iter<$BitFlags> {
+                self.iter()
+            }
+        }
+
+        impl<'a> ::std::iter::IntoIterator for &'a $BitFlags {
+            type Item = $BitFlags;
+            type IntoIter = $crate::iter::Iter<$BitFlags>;
+
+            #[inline]
+            fn into_iter(self) -> $crate::iter::Iter<$BitFlags> {
+                self.iter()
+            }
+        }
+
+        $crate::__private::__impl_serde!($BitFlags);
+    };
+}

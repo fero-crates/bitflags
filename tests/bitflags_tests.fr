@@ -1,0 +1,230 @@
+use bitflags::{Flags, bitflags, parser};
+
+bitflags! {
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Perms: u32 {
+        /// Read permission.
+        const READ    = 0b0001;
+        /// Write permission.
+        const WRITE   = 0b0010;
+        /// Execute permission.
+        const EXECUTE = 0b0100;
+        /// Composite read + write.
+        const RW      = Self::READ.bits() | Self::WRITE.bits();
+        /// Explicit zero flag.
+        const NONE    = 0;
+    }
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    struct ExternalMask: u8 {
+        const A = 0b0001;
+        const B = 0b0010;
+        const _ = !0;
+    }
+}
+
+bitflags! {
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    struct EmptyFlags: u16 {}
+}
+
+bitflags! {
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    struct SignedFlags: i32 {
+        const LOW  = 1 << 0;
+        const HIGH = 1 << 31;
+    }
+}
+
+const CONST_UNION: Perms = Perms::READ.union(Perms::EXECUTE);
+const CONST_INTER: Perms = Perms::RW.intersection(Perms::WRITE);
+const CONST_DIFF: Perms = Perms::all().difference(Perms::WRITE);
+const CONST_COMP: Perms = Perms::READ.complement();
+const CONST_TRUNC: Perms = Perms::from_bits_truncate(0xff);
+
+#[test]
+fn const_operations_work() {
+    assert_eq!(CONST_UNION.bits(), 0b0101);
+    assert_eq!(CONST_INTER, Perms::WRITE);
+    assert_eq!(CONST_DIFF, Perms::READ | Perms::EXECUTE);
+    assert_eq!(CONST_COMP, Perms::WRITE | Perms::EXECUTE);
+    assert_eq!(CONST_TRUNC, Perms::all());
+    assert!(Perms::from_bits(0b0111).is_some());
+    assert!(Perms::from_bits(0b1000).is_none());
+}
+
+#[test]
+fn operators_and_mutators() {
+    let mut p = Perms::empty();
+    assert!(p.is_empty());
+    assert!(!p.is_all());
+
+    p.insert(Perms::READ);
+    assert!(p.contains(Perms::READ));
+    assert!(!p.contains(Perms::RW));
+    assert!(p.intersects(Perms::RW));
+
+    p |= Perms::WRITE;
+    assert!(p.contains(Perms::RW));
+    assert_eq!(p, Perms::RW);
+
+    p.toggle(Perms::WRITE);
+    assert_eq!(p, Perms::READ);
+
+    p.set(Perms::EXECUTE, true);
+    assert_eq!(p, Perms::READ | Perms::EXECUTE);
+    p.set(Perms::READ, false);
+    assert_eq!(p, Perms::EXECUTE);
+
+    let full = Perms::READ | Perms::WRITE | Perms::EXECUTE;
+    assert!(full.is_all());
+    assert_eq!(!Perms::READ, Perms::WRITE | Perms::EXECUTE);
+    assert_eq!(full - Perms::RW, Perms::EXECUTE);
+    assert_eq!(Perms::RW ^ (Perms::WRITE | Perms::EXECUTE), Perms::READ | Perms::EXECUTE);
+    assert_eq!(Perms::RW & (Perms::WRITE | Perms::EXECUTE), Perms::WRITE);
+
+    let mut q = full;
+    q -= Perms::EXECUTE;
+    assert_eq!(q, Perms::RW);
+    q &= Perms::READ;
+    assert_eq!(q, Perms::READ);
+    q ^= Perms::RW;
+    assert_eq!(q, Perms::WRITE);
+}
+
+#[test]
+fn unnamed_and_unknown_bits() {
+    // ExternalMask declares `const _ = !0`, so all u8 bits are considered known.
+    assert_eq!(ExternalMask::all().bits(), 0xff);
+    assert_eq!(ExternalMask::from_bits(0x83), Some(ExternalMask::from_bits_retain(0x83)));
+    assert_eq!(ExternalMask::from_bits_truncate(0x83).bits(), 0x83);
+
+    // Unnamed bits appear as remaining unknown hex in iter_names and Display.
+    let m = ExternalMask::from_bits_retain(0x83);
+    let mut names = m.iter_names();
+    let collected: Vec<(&str, ExternalMask)> = (&mut names).collect();
+    assert_eq!(collected, vec![("A", ExternalMask::A), ("B", ExternalMask::B)]);
+    assert_eq!(names.remaining().bits(), 0x80);
+    assert_eq!(m.to_string(), "A | B | 0x80");
+
+    // Unknown retained bits on Perms are preserved by from_bits_retain.
+    let retained = Perms::from_bits_retain(0b1001);
+    assert_eq!(retained.bits(), 0b1001);
+    assert_eq!(retained.to_string(), "READ | 0x8");
+    assert_eq!(Perms::from_bits_truncate(0b1001), Perms::READ);
+}
+
+#[test]
+fn empty_and_signed_flag_types() {
+    assert!(EmptyFlags::empty().is_empty());
+    assert!(EmptyFlags::all().is_empty());
+    assert!(EmptyFlags::empty().is_all());
+    assert_eq!(EmptyFlags::from_bits(0), Some(EmptyFlags::empty()));
+    assert_eq!(EmptyFlags::from_bits(1), None);
+
+    let s = SignedFlags::LOW | SignedFlags::HIGH;
+    assert_eq!(s.to_string(), "LOW | HIGH");
+    assert!(s.is_all());
+    assert_eq!(parser::from_str::<SignedFlags>("LOW | HIGH").unwrap(), s);
+    let high_hex: SignedFlags = parser::from_str("0x80000000").unwrap();
+    assert_eq!(high_hex, SignedFlags::HIGH);
+}
+
+#[test]
+fn iterators_and_collections() {
+    let flags = Perms::READ | Perms::EXECUTE;
+    let items: Vec<Perms> = flags.iter().collect();
+    assert_eq!(items, vec![Perms::READ, Perms::EXECUTE]);
+
+    let by_ref: Vec<Perms> = (&flags).into_iter().collect();
+    assert_eq!(by_ref, vec![Perms::READ, Perms::EXECUTE]);
+
+    let rebuilt: Perms = items.into_iter().collect();
+    assert_eq!(rebuilt, flags);
+
+    let mut extended = Perms::empty();
+    extended.extend([Perms::WRITE, Perms::EXECUTE]);
+    assert_eq!(extended, Perms::WRITE | Perms::EXECUTE);
+
+    // Zero-value constant NONE must never be yielded by iter/iter_names.
+    assert_eq!(Perms::empty().iter().count(), 0);
+    assert_eq!(Perms::all().iter_names().count(), 3);
+}
+
+#[test]
+fn formatting_and_parsing() {
+    let p = Perms::READ | Perms::EXECUTE;
+    assert_eq!(format!("{}", p), "READ | EXECUTE");
+    assert_eq!(format!("{}", Perms::empty()), "");
+    assert_eq!(format!("{:b}", p), "101");
+    assert_eq!(format!("{:x}", p), "5");
+    assert_eq!(format!("{:X}", Perms::from_bits_retain(0xab)), "AB");
+    assert_eq!(format!("{:o}", Perms::all()), "7");
+
+    assert_eq!("".parse::<Perms>().unwrap(), Perms::empty());
+    assert_eq!("   ".parse::<Perms>().unwrap(), Perms::empty());
+    assert_eq!("READ | EXECUTE".parse::<Perms>().unwrap(), p);
+    assert_eq!("  RW | 0x10 ".parse::<Perms>().unwrap().bits(), 0x13);
+
+    assert_eq!(
+        parser::from_str_truncate::<Perms>("READ | 0x10").unwrap(),
+        Perms::READ
+    );
+    assert_eq!(
+        parser::from_str_strict::<Perms>("READ | WRITE").unwrap(),
+        Perms::RW
+    );
+    assert_eq!(
+        parser::from_str_strict::<Perms>("READ | 0x10"),
+        Err(parser::ParseError::UnknownBitFlag("0x10".to_string()))
+    );
+    assert_eq!(
+        parser::from_str::<Perms>("READ | "),
+        Err(parser::ParseError::EmptyFlag)
+    );
+    assert_eq!(
+        parser::from_str::<Perms>("NOPE"),
+        Err(parser::ParseError::InvalidNamedFlag("NOPE".to_string()))
+    );
+    assert_eq!(
+        parser::from_str::<Perms>("0xZZ"),
+        Err(parser::ParseError::InvalidHexFlag("0xZZ".to_string()))
+    );
+}
+
+#[test]
+fn generic_flags_trait_usage() {
+    fn count_named<F: Flags>(f: F) -> usize {
+        f.iter_names().count()
+    }
+
+    assert_eq!(count_named(Perms::all()), 3);
+    assert_eq!(count_named(Perms::READ), 1);
+    assert_eq!(count_named(Perms::empty()), 0);
+}
+
+#[cfg(feature = "serde")]
+mod serde_tests {
+    use super::Perms;
+
+    #[test]
+    fn json_human_readable_roundtrip() {
+        let p = Perms::READ | Perms::EXECUTE;
+        let encoded = json::to_string(&p).unwrap();
+        assert_eq!(encoded, "\"READ | EXECUTE\"");
+
+        let decoded: Perms = json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, p);
+
+        let empty_json = json::to_string(&Perms::empty()).unwrap();
+        assert_eq!(empty_json, "\"\"");
+        let empty_dec: Perms = json::from_str(&empty_json).unwrap();
+        assert_eq!(empty_dec, Perms::empty());
+
+        let with_unknown = Perms::from_bits_retain(0x11);
+        let unk_json = json::to_string(&with_unknown).unwrap();
+        assert_eq!(unk_json, "\"READ | 0x10\"");
+        let unk_dec: Perms = json::from_str(&unk_json).unwrap();
+        assert_eq!(unk_dec, with_unknown);
+    }
+}
