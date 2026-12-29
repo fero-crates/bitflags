@@ -1,6 +1,6 @@
 [package]
 name = "bitflags"
-version = "0.1.0"
+version = "0.1.1"
 description = "A macro to generate structures which behave like bitflags"
 license = "MIT"
 repository = "https://github.com/fero-crates/bitflags"
@@ -9,10 +9,10 @@ categories = ["data-structures", "development-tools"]
 keywords = ["bitflags", "bitmask", "flags", "macro"]
 
 [dependencies]
-serde = { version = "0.1.6", optional = true }
+serde = { version = "0.1.8", optional = true }
 
 [dev-dependencies]
-json = "0.1.7"
+json = "0.1.9"
 
 [features]
 default = []
