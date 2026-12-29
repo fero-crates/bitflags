@@ -4,10 +4,11 @@ use crate::traits::{Bits, Flags};
 
 /// An iterator over the named flags set in a [`Flags`] value.
 ///
-/// Created by [`Flags::iter`] or `IntoIterator`. Multi-bit composite flags are
-/// only yielded if all of their bits are still remaining; single-bit flags are
-/// yielded in declaration order and their bits are cleared from the remaining
-/// mask as iteration proceeds. Zero-valued named constants are never yielded.
+/// Created by [`Flags::iter`] or `IntoIterator`. Flags are visited in
+/// declaration order. A flag is yielded if the value contains all of its bits
+/// and at least one of them was not covered by an earlier flag. Zero-valued
+/// constants are never yielded, and neither are bits without a name: see
+/// [`Iter::remaining`].
 #[derive(Clone, Debug)]
 pub struct Iter<B: Flags> {
     inner: IterNames<B>,
@@ -44,6 +45,7 @@ impl<B: Flags> Iterator for Iter<B> {
 /// not matched by a named flag.
 #[derive(Clone, Debug)]
 pub struct IterNames<B: Flags> {
+    source: B,
     remaining: B,
     index: usize,
 }
@@ -51,6 +53,7 @@ pub struct IterNames<B: Flags> {
 impl<B: Flags> IterNames<B> {
     pub(crate) fn new(flags: B) -> IterNames<B> {
         IterNames {
+            source: flags,
             remaining: flags,
             index: 0,
         }
@@ -79,7 +82,7 @@ impl<B: Flags> Iterator for IterNames<B> {
             if bits.is_empty() {
                 continue;
             }
-            if self.remaining.contains(val) {
+            if self.source.contains(val) && self.remaining.intersects(val) {
                 self.remaining.remove(val);
                 return Some((flag.name(), val));
             }

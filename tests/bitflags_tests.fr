@@ -203,6 +203,28 @@ fn generic_flags_trait_usage() {
     assert_eq!(count_named(Perms::empty()), 0);
 }
 
+bitflags! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Open: u32 {
+        const DSYNC = 0b001;
+        const SYNC = 0b101;
+    }
+}
+
+#[test]
+fn overlapping_flags_are_all_named() {
+    let names: Vec<&str> = Open::SYNC.iter_names().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["DSYNC", "SYNC"]);
+    assert_eq!(Open::SYNC.iter().collect::<Open>(), Open::SYNC);
+    let names: Vec<&str> = Open::DSYNC.iter_names().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["DSYNC"]);
+    // Only what no flag covers is left over.
+    let odd = Open::from_bits_retain(0b1101);
+    let mut it = odd.iter_names();
+    while it.next().is_some() {}
+    assert_eq!(it.remaining().bits(), 0b1000);
+}
+
 #[cfg(feature = "serde")]
 mod serde_tests {
     use super::Perms;
